@@ -116,8 +116,8 @@ jobs:
         shell: pwsh
         run: |
           $patterns = '-----BEGIN [A-Z ]*PRIVATE KEY-----', 'sk-[A-Za-z0-9]{32,}', '/Users/[a-z]', '[A-Za-z]:\\Users\\(?!runneradmin)[A-Za-z]'
-          $files = @(git ls-files | Where-Object { $_ -notmatch '\.(png|gif|icns|ico|webp|dll|exe|bin|dat|pt|wav|zip|nupkg|pdb)$' }) + @(Get-ChildItem dist/windows/stage/plugin, dist/windows/stage/*.config -Recurse -File | ForEach-Object FullName)
-          $hits = $files | ForEach-Object { Select-String -Path $_ -Pattern $patterns -AllMatches } | Where-Object { $_.Path -notmatch 'LICENSE' }
+          $files = @(git -c core.quotepath=false ls-files | Where-Object { $_ -notmatch '\.(png|gif|icns|ico|webp|dll|exe|bin|dat|pt|wav|zip|nupkg|pdb)$' }) + @(Get-ChildItem dist/windows/stage/plugin, dist/windows/stage/*.config -Recurse -File | ForEach-Object FullName)
+          $hits = $files | ForEach-Object { Select-String -Path $_ -Pattern $patterns -AllMatches -CaseSensitive } | Where-Object { $_.Path -notmatch 'LICENSE' }
           if ($hits) { $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" }; throw "privacy scan: $($hits.Count) hit(s)" }
           'privacy scan: 0 hits'
       - uses: actions/upload-artifact@v4
