@@ -154,5 +154,5 @@ jobs:
           }
           $assets = Get-ChildItem dist/windows/release -File
           if (-not $assets) { throw 'no installer produced' }
-          foreach ($a in $assets) { Get-FileHash $a.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($a.Name)" } } | Set-Content dist/windows/release/SHA256SUMS
+          ($assets | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" }) | Set-Content dist/windows/release/SHA256SUMS
           gh release create $tag dist/windows/release/* --title "Deepfall $tag" --notes "Installer and checksums built by windows-build."
