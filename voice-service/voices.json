@@ -1,0 +1,42 @@
+{
+    "m":  {
+              "ref_audio":  "personas\\\\m.wav",
+              "language":  "Auto",
+              "ref_text":  "哥哥，你回来啦，人家等了你好久好久了，要抱抱！"
+          },
+    "御姐":  {
+               "ref_audio":  "personas\\\\御姐.wav",
+               "language":  "Auto",
+               "ref_text":  "小弟弟，有兴趣陪姐姐喝一杯吗？"
+           },
+    "韩立":  {
+               "ref_audio":  "personas\\\\韩立.wav",
+               "language":  "Auto",
+               "ref_text":  "嘿嘿，为了此丹，大晋元婴中期修士都接连陨落，你说它效用如何？"
+           },
+    "李老师":  {
+                "ref_audio":  "personas\\\\李老师.wav",
+                "language":  "Auto",
+                "ref_text":  "品质高的松茸都隐藏在土层之下，妈妈找寻着两天前亲手掩藏过的菌坑。"
+            },
+    "小林":  {
+               "ref_audio":  "personas\\\\小林.wav",
+               "language":  "Auto",
+               "ref_text":  "啊？我、我……我其实不太会喝酒……"
+           },
+    "旁白":  {
+               "ref_audio":  "personas\\\\旁白.wav",
+               "language":  "Auto",
+               "ref_text":  "韩立和一身白衫的南宫婉并肩站在子母峰的母峰顶部，眺望远处白云翻滚的奇景，两人静静无语，仿佛无声胜有声一般。"
+           },
+    "南宫婉":  {
+                "ref_audio":  "personas\\\\南宫婉.wav",
+                "language":  "Auto",
+                "ref_text":  "那培婴丹真的有如此神效！竟连对突破元婴后期也能大有效用！"
+            },
+    "杨幂":  {
+               "ref_audio":  "personas\\\\杨幂.wav",
+               "language":  "Auto",
+               "ref_text":  "老板晚上好，我是杨幂的声音。"
+           }
+}

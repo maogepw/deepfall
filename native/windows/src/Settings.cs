@@ -1,0 +1,574 @@
+// Settings and the first-start guide in one window: shortcut and start at sign-in, the DeepSeek key,
+// the block list picked from DSH's own app catalog, the theme and pointer animations, and about/update/uninstall.
+// Windows 11's own window (Mica, round corners, a title bar in the theme) with a side list of pages and cards, as on the Mac.
+using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using Newtonsoft.Json.Linq;
+using Ui = Wpf.Ui.Controls;
+
+namespace Deepfall
+{
+    sealed class Settings : Ui.FluentWindow
+    {
+        readonly PanelWindow panel;
+        readonly ListBox nav = new ListBox { Margin = new Thickness(12, 4, 8, 12), BorderThickness = new Thickness(0), Background = Brushes.Transparent, ItemContainerStyle = Pill(typeof(ListBoxItem), ListBoxItem.IsSelectedProperty, 8) };
+        readonly ContentControl page = new ContentControl();
+        readonly Ui.TextBox hotkey = new Ui.TextBox { IsReadOnly = true, Width = 180, ClearButtonEnabled = false, TextAlignment = TextAlignment.Center, Cursor = Cursors.Hand };
+        readonly Ui.ToggleSwitch autostart = new Ui.ToggleSwitch(), animations = new Ui.ToggleSwitch();
+        readonly TextBlock account = Note("");
+        readonly Ui.InfoBar welcome = new Ui.InfoBar { Title = "欢迎使用 Deepfall", Message = "先连上 DeepSeek：填好 API Key 点「验证并保存」，之后按唤醒快捷键呼出小窗，说话或打字都行。",
+            IsOpen = true, IsClosable = false, Severity = Ui.InfoBarSeverity.Informational, Margin = new Thickness(0, 0, 0, 12) };
+        readonly Ui.PasswordBox key = new Ui.PasswordBox { PlaceholderText = "sk-…", Margin = new Thickness(0, 12, 0, 12) };
+        // The runtime's preparation (or a failure to start) as the status line has it, with cancel and retry.
+        readonly TextBlock prep = Note("");
+        readonly Ui.CardControl prepCard;
+        readonly StackPanel blocked = new StackPanel(), found = new StackPanel();
+        readonly Ui.TextBox search = new Ui.TextBox { PlaceholderText = "输入应用名，如 计算器、记事本", Icon = Look.Icon(Ui.SymbolRegular.Search24), Height = 36, VerticalContentAlignment = VerticalAlignment.Center };
+        readonly Ui.InfoBar note = new Ui.InfoBar { IsOpen = false, IsClosable = true, Severity = Ui.InfoBarSeverity.Informational, Margin = new Thickness(28, 0, 28, 16) };
+        // The theme as three segments in one track: follow Windows, light, dark; the pet's and the panel's sizes the same way (#618).
+        readonly (string choice, RadioButton button)[] themes = Segments("theme", (Theme.Follow, "跟随系统"), (Theme.Light, "浅色"), (Theme.Dark, "深色")),
+            petSizes = Segments("pet", ("small", "小"), ("standard", "标准"), ("large", "大")), barSizes = Segments("bar", ("compact", "紧凑"), ("standard", "标准"), ("large", "宽大"));
+        string? asked;
+        // The look: which one, whether it moves, where its pictures come from; an import running keeps its staging folder.
+        readonly ComboBox looks = new ComboBox { MinWidth = 200 };
+        readonly Ui.ToggleSwitch motion = new Ui.ToggleSwitch();
+        // The voice panel: the host's speak-aloud switch, the chosen voice, and the clone button.
+        readonly Ui.ToggleSwitch voiceOn = new Ui.ToggleSwitch();
+        readonly ComboBox voices = new ComboBox { MinWidth = 200 };
+        readonly Ui.Button cloneAct;
+        // The embedded voice service's live state and its restart button.
+        readonly TextBlock svcNote = new TextBlock { Text = "", TextWrapping = TextWrapping.Wrap, Opacity = 0.75, Margin = new Thickness(0, 2, 8, 0), MaxWidth = 320, VerticalAlignment = VerticalAlignment.Center };
+        readonly Ui.Button svcAct;
+        readonly Ui.Button svcDl;
+        // The model source card: official DeepSeek, or a user-configured OpenAI-
+        // compatible endpoint whose /models list the user picks from.
+        readonly (string choice, RadioButton button)[] sources = Segments("modelsrc", ("official", "官方 DeepSeek"), ("custom", "自定义 OpenAI 兼容"));
+        readonly TextBlock saved = new() { FontSize = 13, Opacity = 0.75, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap, MaxWidth = 620 };
+        readonly StackPanel officialPane = new(), customPane = new();
+        readonly Ui.TextBox modelUrl = new Ui.TextBox { PlaceholderText = "http://127.0.0.1:8085/v1", Margin = new Thickness(0, 10, 0, 8) };
+        readonly Ui.PasswordBox modelKey = new Ui.PasswordBox { PlaceholderText = "API Key（可选）", Margin = new Thickness(0, 0, 0, 8) };
+        readonly ComboBox modelPick = new ComboBox { MinWidth = 220 };
+        readonly TextBlock modelNote = Note("");
+        readonly TextBlock updateNote = Note("");
+        readonly StackPanel modelCustom;
+        readonly TextBlock source = new TextBlock { FontSize = 12, Opacity = 0.7, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 12, 0) };
+        readonly Ui.Button drop;
+        bool importing, filling;
+        // 用户在地址框里打过字且还没保存时，状态推送不得覆盖输入框。
+        bool urlDirty;
+        // The office extension's card. An install runs on when this window closes, one per panel; the timer redraws it.
+        readonly TextBlock officeNote = Note("");
+        readonly Ui.Button officeAct;
+        readonly System.Windows.Threading.DispatcherTimer officeTick = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        static System.Threading.CancellationTokenSource? officeStop;
+        static string officeLine = "";
+        // The first start's optional office step on the account page: the same install as that card, or skip it.
+        readonly TextBlock guideNote = Note("");
+        readonly Ui.Button guideAct, guideSkip;
+        readonly Ui.Card guide;
+
+        public Settings(PanelWindow panel)
+        {
+            this.panel = panel;
+            Title = "Deepfall 设置"; Width = 840; Height = 520; MinWidth = 720; MinHeight = 480;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen; ResizeMode = ResizeMode.CanMinimize;
+            ExtendsContentIntoTitleBar = true; WindowBackdropType = Ui.WindowBackdropType.Mica; WindowCornerPreference = Ui.WindowCornerPreference.Round;
+            FontFamily = Look.Font;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
+            hotkey.PreviewKeyDown += (_, e) =>
+            {
+                var k = e.Key == Key.System ? e.SystemKey : e.Key;
+                e.Handled = true;
+                if (k is Key.LeftAlt or Key.RightAlt or Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) return;
+                var gesture = string.Join("+", new[] { (ModifierKeys.Control, "Ctrl"), (ModifierKeys.Alt, "Alt"), (ModifierKeys.Shift, "Shift"), (ModifierKeys.Windows, "Windows") }
+                    .Where(m => Keyboard.Modifiers.HasFlag(m.Item1)).Select(m => m.Item2).Concat(new[] { k.ToString() }));
+                Say(Hotkey.Valid(gesture) && panel.SetHotkey(gesture) ? "唤醒快捷键改成了 " + gesture + "。" : gesture + " 用不了（要带 Ctrl 或 Alt，且没被别的程序占用）。");
+                hotkey.Text = panel.HotkeyText;
+            };
+            autostart.Checked += (_, __) => panel.SetAutostart(true);
+            autostart.Unchecked += (_, __) => panel.SetAutostart(false);
+            autostart.IsEnabled = Autostart.Installed;   // the Run entry is the installed app's: a portable copy never writes it
+            animations.Checked += (_, __) => panel.Send(new { action = "animations-on" });
+            animations.Unchecked += (_, __) => panel.Send(new { action = "animations-off" });
+            voiceOn.Checked += (_, __) => panel.Send(new { action = "voiceOn", text = "on" });
+            voiceOn.Unchecked += (_, __) => panel.Send(new { action = "voiceOn", text = "off" });
+            voices.SelectionChanged += (_, __) => { if (!filling && voices.SelectedItem is string name) panel.Send(new { action = "voiceSet", text = name }); };
+            cloneAct = Act("克隆声音…", CloneVoice);
+            svcAct = Act("重启语音服务", () => panel.Send(new { action = "svcRestart" }));
+            svcDl = Act("下载语音运行时（约 10 GB）", () => panel.Send(new { action = "svcDownload" }));
+            foreach (var (choice, button) in sources) button.Checked += (_, __) => { if (!filling && choice != panel.ModelSource) { panel.Send(new { action = "modelSource", text = choice }); } ShowPane(choice); };
+            modelPick.SelectionChanged += (_, __) => { if (!filling && modelPick.SelectedItem is string id) SendModel(id); };
+            // Keyboard: Enter commits the highlighted item and collapses the list; Up/Down move the
+            // selection live (Down also opens the list when it is closed), so Enter no longer does nothing.
+            modelPick.PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key is Key.Enter or Key.Return)
+                {
+                    if (modelPick.IsDropDownOpen)
+                    {
+                        if (modelPick.SelectedItem is string committed) SendModel(committed);
+                        modelPick.IsDropDownOpen = false;
+                        e.Handled = true;
+                    }
+                }
+                else if (e.Key == Key.Down)
+                {
+                    var at = modelPick.Items.IndexOf(modelPick.SelectedItem);
+                    if (modelPick.IsDropDownOpen) { if (at >= 0 && at < modelPick.Items.Count - 1) modelPick.SelectedIndex = at + 1; e.Handled = true; }
+                    else { modelPick.IsDropDownOpen = true; e.Handled = true; }
+                }
+                else if (e.Key == Key.Up && modelPick.IsDropDownOpen)
+                {
+                    var at = modelPick.Items.IndexOf(modelPick.SelectedItem);
+                    if (at > 0) modelPick.SelectedIndex = at - 1;
+                    e.Handled = true;
+                }
+            };
+            modelUrl.TextChanged += (_, __) => { if (!filling) urlDirty = true; };
+            modelCustom = Stack(modelUrl, modelKey, Row(modelPick, Act("测试", ProbeModels), Act("保存", SaveModel), Act("清除自定义数据", ClearCustom)), modelNote);
+            search.KeyDown += (_, e) => { if (e.Key == Key.Enter) Find(); };
+            looks.SelectionChanged += (_, __) => { if (!filling && looks.SelectedItem is ComboBoxItem { Tag: string look } && look != panel.Appearance) panel.SetLook(look); };
+            motion.Checked += (_, __) => panel.Motion = true;
+            motion.Unchecked += (_, __) => panel.Motion = false;
+            drop = Act("删除这个皮肤", DropSkin);
+            officeAct = Act("一键安装", Office, true);
+            officeTick.Tick += (_, __) => OfficeState();
+            Closed += (_, __) => officeTick.Stop();
+            var officeCard = Card(Ui.SymbolRegular.DocumentEdit24, "办公文档直编（Word / Excel / PPT）", "可选扩展：装好后，你点名的 Word、表格和演示文稿可以直接在文件里批量修改，一次改完更准。下载约 35 MB，占用约 110 MB，安装版和便携版共用，卸载 Deepfall 时保留，只在这里卸载", officeAct);
+            ((StackPanel)officeCard.Header!).Children.Add(officeNote);
+            guideAct = Act("顺手安装", Office, true);
+            guideSkip = Act("暂不安装，立即开始", () => { guide!.Visibility = Visibility.Collapsed; Say("以后随时可在「体验」页一键安装办公文档直编。"); });
+            // The buttons a little apart from the line above them, with the note shown or not.
+            var guideRow = Row(guideAct, guideSkip);
+            guideRow.Margin = new Thickness(0, 8, 0, 0);
+            guide = new Ui.Card { Margin = new Thickness(0, 0, 0, 4), Visibility = Visibility.Collapsed, Content = Stack(Header("可选：办公文档直编（Word / Excel / PPT）",
+                "装上后可直接精准排版 Word、写带公式的 Excel、改 PPT，约需 30 秒，以后随时可在「体验」页装卸。等运行环境 1/3～3/3 准备好后点「顺手安装」，也可以跳过直接用"), guideNote, guideRow) };
+            foreach (var (choice, button) in themes) button.Checked += (_, __) => { if (choice != panel.ThemeChoice) panel.SetTheme(choice); };
+            foreach (var (choice, button) in petSizes) button.Checked += (_, __) => { if (choice != panel.PetSize) panel.PetSize = choice; };
+            foreach (var (choice, button) in barSizes) button.Checked += (_, __) => { if (choice != panel.BarSize) panel.BarSize = choice; };
+
+            Page("general", "常规", Ui.SymbolRegular.Settings24,
+                Card(Ui.SymbolRegular.Keyboard24, "唤醒快捷键", "点一下右边的框，再按新组合，要带 Ctrl 或 Alt", hotkey),
+                Card(Ui.SymbolRegular.Power24, "登录 Windows 时自动启动", Autostart.Installed ? "开机后 Deepfall 在托盘待命，按快捷键就能叫出小窗" : "便携版不写入开机启动项，要开机自启请用安装版", autostart));
+            var keyCard = new Ui.Card { Margin = new Thickness(0, 0, 0, 4), Content = Stack(
+                Header("API Key", "只存进 Windows 凭据管理器，不写文件"), key,
+                Row(Act("验证并保存", async () => await SaveKey(), true),
+                    Act("删除密钥", () => { Native.DeleteSecret(Native.KeyTarget); Say("密钥已删除。"); Refresh(); panel.RestartHost(); }),
+                    new Ui.HyperlinkButton { Content = "去 DeepSeek 开放平台拿 Key", NavigateUri = "https://platform.deepseek.com/api_keys" })) };
+            prepCard = Card(Ui.SymbolRegular.ArrowDownload24, "运行环境与后台", "第一次打开要联网下载约 173 MB（运行环境和 DeepSeek 官方后台引擎），装好后长期复用；下载时可以先填 Key",
+                Row(Act("取消", panel.CancelPrepare), Act("重试", panel.RestartHost)));
+            ((StackPanel)prepCard.Header!).Children.Add(prep);
+            officialPane.Children.Add(keyCard);
+            customPane.Children.Add(modelCustom);
+            // 状态卡不用 CardControl：它的 Header/Content 分列会把空 Content 列算进布局，
+            // 图标和文字之间出现大空档。改成图标加竖排文字的横排 Border，间距自己控。
+            var statusCard = new Border {
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(16, 14, 16, 14), Margin = new Thickness(0, 0, 0, 4),
+                Child = Row(Look.Icon(Ui.SymbolRegular.PlugConnected24, 20), Stack(new TextBlock { Text = "连接状态", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) }, account, saved)),
+            };
+            statusCard.SetResourceReference(Border.BackgroundProperty, "ControlFillColorDefaultBrush");
+            statusCard.SetResourceReference(Border.BorderBrushProperty, "ControlStrokeColorDefaultBrush");
+            statusCard.BorderThickness = new Thickness(1);
+            Page("account", "模型选择", Ui.SymbolRegular.PersonCircle24, welcome, prepCard, statusCard, Track(sources), officialPane, customPane, guide);
+            var find = Act("查找", Find, true);
+            find.Height = 36;
+            find.Margin = new Thickness(8, 0, 0, 0);
+            var searchRow = new DockPanel { Margin = new Thickness(0, 4, 0, 8) };
+            DockPanel.SetDock(find, Dock.Right);
+            searchRow.Children.Add(find);
+            searchRow.Children.Add(search);
+            Page("blocklist", "禁止名单", Ui.SymbolRegular.HandLeft24,
+                Subtitle("名单里的应用 Deepfall 一律不碰"), new Ui.Card { Content = blocked, Padding = new Thickness(16, 8, 16, 8) },
+                Subtitle("添加应用"), Note("从电脑上的应用里挑，名字与 Windows 显示的一致。"), searchRow, found);
+            Page("experience", "体验", Ui.SymbolRegular.Sparkle24,
+                Card(Ui.SymbolRegular.Emoji24, "桌面形象", "蓝铃住在桌面右下角，点它打字、拖它挪地方，拖到左右或上边会躲起来探头；右键是菜单。输入条和回复贴着它弹出", looks),
+                Card(Ui.SymbolRegular.ResizeLarge24, "桌宠大小", "立刻生效；极简胶囊下换回蓝铃或皮肤后按这个大小显示", Track(petSizes)),
+                Card(Ui.SymbolRegular.TextFontSize24, "悬浮条大小", "输入条和回复整体放大或收紧，立刻生效", Track(barSizes)),
+                Card(Ui.SymbolRegular.Play24, "动起来", "关掉只留静止的一帧；锁屏、睡眠、全屏和 Windows 关掉动画效果时也会自动停下", motion),
+                new Ui.CardControl { Icon = Look.Icon(Ui.SymbolRegular.FolderAdd24, 20), Header = Stack(new TextBlock { Text = "皮肤", FontSize = 14 }, source), Content = Row(drop, Act("导入皮肤文件夹…", ImportSkin)),
+                    Margin = new Thickness(0, 0, 0, 4), Padding = new Thickness(16, 14, 16, 14) },
+                Card(Ui.SymbolRegular.DarkTheme24, "外观主题", "跟随系统时随 Windows 自动切换", Track(themes)),
+                Card(Ui.SymbolRegular.CursorClick24, "操作时显示窗口边框和光标动画", "操作软件时窗口边缘亮起边框、光标飞到要点的地方；关掉后只静态标出位置", animations),
+            Card(Ui.SymbolRegular.Mic24, "语音", "麦克风按钮按住说话、松开发送（唤醒快捷键同）；耳机按钮点一下开连续听、停顿约 1.5 秒自动发送、再点一下停止；没有麦克风时直接打字", null),
+            Card(Ui.SymbolRegular.Speaker024, "语音播报", "开着时 Deepfall 用选好的声音说话；克隆一段参考音频，就能用那个声音。语音服务（TTS+识别）由软件自己拉起和看护；换机器先点下载补 python 和模型", Wrap(voiceOn, voices, cloneAct, svcNote, svcAct, svcDl)), officeCard);
+            var about = new Ui.Card { Margin = new Thickness(0, 0, 0, 4), Content = Row(Look.Whale(28), Stack(
+                new TextBlock { Text = "Deepfall " + Updates.Version + " for Windows", FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(14, 0, 0, 2) },
+                new TextBlock { Text = "用 DeepSeek Flash 操作你眼前的电脑", Opacity = 0.7, Margin = new Thickness(14, 0, 0, 0) })) };
+            Page("about", "关于", Ui.SymbolRegular.Info24, about,
+                Card(Ui.SymbolRegular.ArrowSync24, "检查更新", null, Wrap(Act("检查更新", async () => { try { var r = await Updates.Check(); if (r.Length > 0) updateNote.Text = r; } catch (Exception e) { updateNote.Text = "没检查成：" + e.Message; } }), updateNote)),
+                Card(Ui.SymbolRegular.Folder24, "数据文件夹", "设置、禁止名单和小本子都在这里", Act("打开", () => Open(Paths.Data))),
+                Card(Ui.SymbolRegular.Delete24, "卸载", "卸载只删程序，你的设置、禁止名单、小本子和导入的皮肤留在数据文件夹里，运行环境（约 600 MB，便携版也共用）留在它旁边的 Runtime 文件夹里；要彻底清除，卸载后删掉这两个文件夹", Act("卸载…", () => Open("ms-settings:appsfeatures"))));
+
+            nav.SelectionChanged += (_, __) => { if (nav.SelectedItem is ListBoxItem { Tag: UIElement p }) { page.Content = p; Say(""); } };
+            var side = new DockPanel();
+            var brand = Row(Look.Whale(18), new TextBlock { Text = "Deepfall", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            brand.Margin = new Thickness(26, 6, 0, 14);
+            DockPanel.SetDock(brand, Dock.Top);
+            side.Children.Add(brand);
+            side.Children.Add(nav);
+            var right = new DockPanel();
+            DockPanel.SetDock(note, Dock.Bottom);
+            right.Children.Add(note);
+            right.Children.Add(new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(28, 0, 28, 20) });
+            var body = new Grid();
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(232) });
+            body.ColumnDefinitions.Add(new ColumnDefinition());
+            Grid.SetColumn(right, 1);
+            body.Children.Add(side);
+            body.Children.Add(right);
+            var title = new Ui.TitleBar { Title = "Deepfall 设置", ShowMaximize = false, CanMaximize = false };
+            var root = new DockPanel();
+            DockPanel.SetDock(title, Dock.Top);
+            root.Children.Add(title);
+            root.Children.Add(body);
+            Content = root;
+        }
+
+        public void Show(string? tab)
+        {
+            welcome.Visibility = tab == "account" && Native.ReadSecret(Native.KeyTarget) == null ? Visibility.Visible : Visibility.Collapsed;
+            if (welcome.Visibility == Visibility.Visible) guide.Visibility = Visibility.Visible;
+            if (tab != null || nav.SelectedItem == null) nav.SelectedItem = nav.Items.Cast<ListBoxItem>().First(t => (string)((FrameworkElement)t.Tag).Tag == (tab ?? "general"));
+            Refresh();
+            Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+        }
+
+        public void Prep() { prep.Text = panel.Prep ?? ""; prepCard.Visibility = panel.Prep == null ? Visibility.Collapsed : Visibility.Visible; OfficeState(); }
+
+        public void Refresh()
+        {
+            Prep();
+            hotkey.Text = panel.HotkeyText;
+            autostart.IsChecked = Autostart.Installed && Autostart.On;
+            animations.IsChecked = panel.Animations;
+            foreach (var (choice, button) in themes) button.IsChecked = choice == panel.ThemeChoice;
+            foreach (var (choice, button) in petSizes) button.IsChecked = choice == panel.PetSize;
+            foreach (var (choice, button) in barSizes) button.IsChecked = choice == panel.BarSize;
+            var stored = Native.ReadSecret(Native.KeyTarget) != null;
+            var provider = (string?)panel.State["provider"];
+            var mm = panel.State["model"] as JObject;
+            var src = (string?)mm?["source"];
+            var mdl = (string?)mm?["model"];
+            var url = (string?)mm?["baseUrl"];
+            // 自定义的 Key 存在 Deepfall 配置里（deepfall_model.json），凭据管理器只放官方 Key；
+            // 两句话术分开，免得自定义模式下误报"存在 Windows 凭据管理器"。
+            account.Text = src == "custom"
+                ? stored ? "已连接：自定义 " + url + " · Key 已存（Deepfall 配置内）" : "自定义地址还没存 Key：填好地址和 Key 再点保存。"
+                : provider != null ? "已连接：官方 DeepSeek · deepseek-flash" : "还没连接 DeepSeek。";
+            saved.Text = "当前保存：" + (src == "custom" ? "自定义 " + url + " · " + mdl + (stored ? " · 密钥在 Deepfall 配置内" : " · 未存密钥") : "官方 DeepSeek · deepseek-flash");
+            // 语音状态每几秒一次 pipe 消息都会 Refresh：形象清单没变就别重建 Items，
+            // 否则展开着的下拉会被 Items.Clear() 连 popup 一起打掉、选中态也被重置（用户看到“选择失效”）。
+            var want = new[] { ("bluebell", "蓝铃（默认）"), ("capsule", "极简胶囊") }
+                .Concat(Shelf.List(importing: importing).Select(s => ("skin:" + s[0], s[1]))).ToArray();
+            var cur = looks.Items.Cast<ComboBoxItem>().ToArray();
+            if (cur.Length != want.Length || !cur.Select((i, n) => (string)i.Tag == want[n].Item1 && (string)i.Content == want[n].Item2).All(b => b))
+            {
+                filling = true;
+                looks.Items.Clear();
+                foreach (var (tag, label) in want) looks.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+                looks.SelectedItem = looks.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == panel.Appearance) ?? looks.Items[1];
+                filling = false;
+            }
+            motion.IsChecked = panel.Motion;
+            voiceOn.IsChecked = panel.VoiceOn;
+            svcNote.Text = panel.SvcDl.Length > 0 ? "正在下载语音运行时：" + panel.SvcDl
+                : panel.SvcRestarting ? "语音服务重启中…"
+                : !panel.SvcRunning ? "语音服务未运行" + (panel.SvcError?.Length > 0 ? "：" + panel.SvcError : "")
+                : panel.SvcTts && panel.SvcAsr ? "语音服务运行中（合成+识别）"
+                : panel.SvcTts ? "语音服务：仅合成"
+                : panel.SvcAsr ? "语音服务：仅识别"
+                : "语音服务启动中…";
+            if (panel.SvcRestarts > 0) svcNote.Text += $"（已自动重启 {panel.SvcRestarts} 次）";
+            filling = true;
+            voices.Items.Clear();
+            foreach (var v in panel.VoiceList) voices.Items.Add(v.ToString());
+            voices.SelectedItem = panel.VoiceCurrent.Length > 0 ? panel.VoiceCurrent : voices.Items.Count > 0 ? voices.Items[0] : null;
+            filling = false;
+            filling = true;
+            foreach (var (choice, button) in sources) button.IsChecked = choice == panel.ModelSource;
+            ShowPane(panel.ModelSource);
+            // 状态推送会频繁进来；用户正在地址框里打字、或打过字还没保存时，都不要覆盖他的输入。
+            if (!modelUrl.IsKeyboardFocusWithin && !urlDirty) modelUrl.Text = panel.ModelUrl;
+            else if (panel.ModelUrl == modelUrl.Text) urlDirty = false;
+            modelKey.PlaceholderText = panel.ModelHasKey ? "已保存 Key（留空不改）" : "API Key（可选）";
+            if (!modelPick.IsDropDownOpen)
+            {
+                modelPick.Items.Clear();
+                foreach (var t in panel.ModelList) { var id = t.Value<string>(); if (id != null) modelPick.Items.Add(id); }
+                if (modelPick.Items.Count == 0 && panel.ModelCurrent.Length > 0) modelPick.Items.Add(panel.ModelCurrent);
+                modelPick.SelectedItem = panel.ModelCurrent.Length > 0 && modelPick.Items.Contains(panel.ModelCurrent) ? panel.ModelCurrent : modelPick.Items.Count > 0 ? modelPick.Items[0] : null;
+            }
+            filling = false;
+            var m = Shelf.Folder(panel.Appearance) is string dir ? Skin.Manifest(dir) : null;
+            source.Text = m == null ? "极简胶囊不读任何图片。可导入含 skin.json、社区 pet.json 或一张 PNG 的文件夹，只读图片，不运行任何东西"
+                : "来源：" + ((string?)m["author"] ?? "未提供") + "　许可：" + ((string?)m["license"] ?? "未提供");
+            drop.Visibility = panel.Appearance.StartsWith("skin:") ? Visibility.Visible : Visibility.Collapsed;
+            OfficeState();
+            Apps(blocked, panel.Blocked, "移出", a => panel.Send(new { action = "unblock", text = a.ToString() }), "名单是空的：除了 Deepfall 自己，所有应用都可以操作。");
+            Rows();
+        }
+
+        // Opened from the panel: below it when they would overlap, so the title bar stays in reach, and never off the screen.
+        public void Below(Window above)
+        {
+            var me = new WindowInteropHelper(this).Handle;
+            if (!Native.GetWindowRect(new WindowInteropHelper(above).Handle, out var p) || !Native.GetWindowRect(me, out var s)) return;
+            // The panel's card sits 18 px (at 100 %) inside its transparent window; the gap below it is half that.
+            var edge = (int)(18 * VisualTreeHelper.GetDpi(above).DpiScaleY);
+            var top = p.Bottom - edge / 2;
+            if (s.Top >= top || s.Right <= p.Left + edge || s.Left >= p.Right - edge) return;
+            var area = Native.WorkAreaUnderPointer();
+            Native.SetWindowPos(me, IntPtr.Zero, s.Left, Math.Max(area.Top, Math.Min(top, area.Bottom - (s.Bottom - s.Top))), 0, 0, 0x0001 | 0x0004 | 0x0010);
+        }
+
+        void Find() { asked = Guid.NewGuid().ToString(); shown = null; found.Children.Clear(); Say("正在找…"); panel.Send(new { action = "find", text = search.Text, id = asked }); }
+        void CloneVoice()
+        {
+            var path = Native.PickFile(new WindowInteropHelper(this).Handle, "选参考音频（wav）", "音频", "*.wav");
+            if (path == null) return;
+            var name = System.IO.Path.GetFileNameWithoutExtension(path);
+            panel.Send(new { action = "voiceClone", text = JObject.FromObject(new { path, name }).ToString() });
+            Say("正在克隆「" + name + "」，服务要重启约半分钟，好了会自己说话。");
+        }
+        void SendModel(string model) => panel.Send(new { action = "modelSet", text = JObject.FromObject(new { baseUrl = modelUrl.Text.Trim(), apiKey = modelKey.Password.Trim(), model }).ToString() });
+        // 清除自定义 pane 保存的全部数据：地址、Key、模型和探测列表。
+        void ClearCustom() => panel.Send(new { action = "modelClear", text = "{}" });
+        void ShowPane(string choice) { officialPane.Visibility = choice == "official" ? Visibility.Visible : Visibility.Collapsed; customPane.Visibility = choice == "custom" ? Visibility.Visible : Visibility.Collapsed; }
+        void ProbeModels()
+        {
+            Say("正在探测模型…");
+            panel.Send(new { action = "modelProbe", text = JObject.FromObject(new { baseUrl = modelUrl.Text.Trim(), apiKey = modelKey.Password.Trim() }).ToString() });
+        }
+        public void Models(JArray list)
+        {
+            filling = true;
+            modelPick.Items.Clear();
+            foreach (var tok in list) { var id = tok.Value<string>(); if (id != null) modelPick.Items.Add(id); }
+            // 没探测过或探测为空时，用已保存的模型兜底，保存按钮才有得选。
+            if (modelPick.Items.Count == 0 && !string.IsNullOrEmpty(panel.ModelCurrent)) modelPick.Items.Add(panel.ModelCurrent);
+            modelPick.SelectedItem = modelPick.Items.Contains(panel.ModelCurrent) ? panel.ModelCurrent : modelPick.Items.Count > 0 ? modelPick.Items[0] : null;
+            filling = false;
+            // Keep the probed list as the panel's model list until the next state push carries its own,
+            // so a refresh triggered by an unrelated push does not refill the combo with the old snapshot.
+            if (list.Count > 0) panel.ModelList = list;
+            Say(list.Count == 0 ? "没探测到模型：检查地址、Key 和网络。" : "探测到 " + list.Count + " 个模型，选一个或点保存。");
+        }
+        void SaveModel()
+        {
+            if (modelPick.SelectedItem is not string id) { Say("先探测并选一个模型。"); return; }
+            SendModel(id);
+            Say("已保存，新任务用这个模型。");
+        }
+        public void Found(JArray items)
+        {
+            shown = items;
+            Rows();
+            Say(items.Count == 0 ? "没找到，换个名字试试。" : items.OfType<JObject>().All(OnList) ? "找到 " + items.Count + " 个，都已在禁止名单里。" : "找到 " + items.Count + " 个，点「加入」放进禁止名单。");
+        }
+        // The last search's rows, drawn again whenever the list changes: an app taken off it can be added again.
+        JArray? shown;
+        bool OnList(JObject a) => (string?)a["id"] is string id && panel.Blocked.OfType<JObject>().Any(b => (string?)b["id"] == id);
+        void Rows()
+        {
+            if (shown != null) Apps(found, shown, "加入", a => panel.Send(new { action = "block", text = a.ToString() }), null, OnList, a => Say("已把「" + (string?)a["name"] + "」加入禁止名单。"));
+        }
+
+        // One row per app: its name, its path or id on hover, and one action at the right; a found app already on
+        // the list, or just added, shows a greyed 「已加入」.
+        static void Apps(Panel list, JArray apps, string verb, Action<JObject> act, string? empty, Func<JObject, bool>? added = null, Action<JObject>? done = null)
+        {
+            list.Children.Clear();
+            foreach (var a in apps.OfType<JObject>())
+            {
+                var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4), ToolTip = (string?)a["id"] };
+                Ui.Button? button = null;
+                void Added() { button!.Content = "已加入"; button.IsEnabled = false; }
+                button = Act(verb, () => { act(a); if (added != null) Added(); done?.Invoke(a); });
+                if (added?.Invoke(a) == true) Added();
+                DockPanel.SetDock(button, Dock.Right);
+                row.Children.Add(button);
+                row.Children.Add(new TextBlock { Text = (string?)a["name"], FontSize = 14, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                list.Children.Add(list is StackPanel { Parent: Ui.Card } ? row : new Ui.Card { Content = row, Padding = new Thickness(16, 6, 12, 6), Margin = new Thickness(0, 0, 0, 4) });
+            }
+            if (apps.Count == 0 && empty != null) list.Children.Add(Note(empty));
+        }
+
+        // Windows' own folder picker; the folder is only read, then converted and checked in a staging folder beside the skins.
+        async Task ImportSkin()
+        {
+            if (importing) return;
+            var folder = Native.PickFolder(new WindowInteropHelper(this).Handle, "选一个皮肤文件夹：含 skin.json、社区 pet.json，或只有一张 PNG");
+            if (folder == null) return;
+            importing = true;
+            Say("正在导入…");
+            try { var id = await Task.Run(() => Shelf.Install(folder, Mascot.CutClassic)); importing = false; panel.SetLook("skin:" + id); Say("已导入。"); }
+            catch (Exception e) { Say("没导入：" + (e is Refusal ? e.Message : "这个文件夹读不了")); }
+            finally { importing = false; }
+        }
+        // The skin in use: the capsule first, then its copy goes; the folder picked at import is never touched.
+        void DropSkin()
+        {
+            if (!(Shelf.Folder(panel.Appearance) is string dir) || !panel.Appearance.StartsWith("skin:")) return;
+            panel.SetLook("capsule");
+            try { System.IO.Directory.Delete(dir, true); Say("已删除。"); } catch (Exception e) when (e is System.IO.IOException || e is UnauthorizedAccessException) { Say("没删掉，过一会儿再试。"); }
+            Refresh();
+        }
+
+        // Install, cancel or remove; either way the host restarts to take the extension up or drop it. Not while the engine
+        // is still being prepared: the plugin carries the list of packages, and the two would download at once.
+        static string OfficePython => System.IO.Path.Combine(Runtime.Office, "python.exe");
+        async Task Office()
+        {
+            if (officeStop != null) { officeStop.Cancel(); return; }
+            if (System.IO.File.Exists(OfficePython))
+            {
+                panel.RestartHost();   // its commands, which may hold the files, end with it
+                officeLine = Runtime.RemoveOffice() ? "" : "有文件还在用，没卸载掉，稍后再点一次。";
+                OfficeState();
+                return;
+            }
+            var list = System.IO.Path.Combine(Paths.Home, "profiles", "deepfall", "node_modules", Modules.Plugin, "src", "office.txt");
+            if (panel.Prep != null || !System.IO.File.Exists(list)) { Say("后台还在准备运行环境，等它准备好再装办公扩展。"); return; }
+            var stop = officeStop = new System.Threading.CancellationTokenSource();
+            officeLine = "安装中：选下载来源…";
+            OfficeState();
+            try { await Task.Run(() => Runtime.InstallOffice(list, t => officeLine = t, stop.Token)); officeLine = ""; Say("办公文档直编装好了，后台正在重启生效。"); panel.RestartHost(); }
+            catch (Exception e) { officeLine = stop.IsCancellationRequested ? "已取消。" : "没装好：" + e.Message + "。日志：" + Paths.Log; }
+            finally { officeStop = null; stop.Dispose(); OfficeState(); }
+        }
+        void OfficeState()
+        {
+            var installed = System.IO.File.Exists(OfficePython);
+            officeNote.Text = officeStop != null || officeLine != "" ? officeLine : installed ? $"已安装，约 {Runtime.Size(Runtime.Office) / 1e6:0} MB" : "未安装";
+            officeAct.Content = officeStop != null ? "取消" : installed ? "卸载" : "一键安装";
+            officeAct.Appearance = officeStop == null && !installed ? Ui.ControlAppearance.Primary : Ui.ControlAppearance.Secondary;
+            if (officeStop == null) officeTick.Stop(); else officeTick.Start();
+            guideNote.Text = officeStop != null || officeLine != "" ? officeLine : installed ? "已就绪，不用再装" : panel.Prep != null ? "运行环境还在准备，好了就能点装" : "";
+            guideNote.Visibility = guideNote.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            guideAct.Content = officeStop != null ? "取消" : "顺手安装";
+            guideAct.IsEnabled = officeStop != null || panel.Prep == null;
+            guideAct.Visibility = installed && officeStop == null ? Visibility.Collapsed : Visibility.Visible;
+            guideSkip.Visibility = officeStop == null && !installed ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // A free model-list call checks the key before it is stored, as the Mac does.
+        async Task SaveKey()
+        {
+            var value = key.Password.Trim();
+            if (value.Length == 0) { Say("先填 API Key。"); return; }
+            Say("正在验证…");
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", value);
+            HttpStatusCode code;
+            try { code = (await http.GetAsync("https://api.deepseek.com/models")).StatusCode; }
+            catch { Say("连不上 DeepSeek，检查一下网络再试。"); return; }
+            if (code == HttpStatusCode.Unauthorized || code == HttpStatusCode.Forbidden) { Say("这个 API Key 无效，核对后再试。"); return; }
+            if (code != HttpStatusCode.OK) { Say("DeepSeek 暂时没回应（" + (int)code + "），过一会儿再试。"); return; }
+            Native.SaveSecret(Native.KeyTarget, value);
+            key.Password = "";
+            // 官方密钥存好后把模型来源切回官方，否则存储里仍是 custom，后台继续走自定义端点。
+            panel.Send(new { action = "modelSource", text = "official" });
+            Say("验证通过，已保存，后台正在用新密钥重启。");
+            welcome.Visibility = Visibility.Collapsed;
+            panel.RestartHost();
+            Refresh();
+        }
+
+        void Say(string text) { note.Message = text; note.IsOpen = text.Length > 0; }
+        static void Open(string target) { try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); } catch { } }
+
+        // ---- the pieces: pages in the side list, cards, rows and buttons ----
+        void Page(string tag, string header, Ui.SymbolRegular symbol, params UIElement[] items)
+        {
+            var p = Stack(new TextBlock { Text = header, FontSize = 26, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 18) });
+            p.Tag = tag;
+            foreach (var i in items) p.Children.Add(i);
+            var icon = Look.Icon(symbol, 18);
+            icon.Margin = new Thickness(0, 0, 12, 0);
+            nav.Items.Add(new ListBoxItem { Tag = p, Margin = new Thickness(0, 1, 0, 1),
+                Content = Row(icon, new TextBlock { Text = header, FontSize = 14, VerticalAlignment = VerticalAlignment.Center }) });
+        }
+        // The side list's rows and the theme's segments as on the Mac: Deepfall blue with white text when chosen, the theme's
+        // faint fill on hover, the theme's text colour otherwise.
+        static Style Pill(Type type, DependencyProperty chosenWhen, double radius)
+        {
+            var fill = new FrameworkElementFactory(typeof(Border), "fill");
+            fill.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius));
+            fill.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            fill.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
+            var content = new FrameworkElementFactory(typeof(ContentPresenter));
+            content.SetValue(HorizontalAlignmentProperty, new TemplateBindingExtension(Control.HorizontalContentAlignmentProperty));
+            fill.AppendChild(content);
+            var template = new ControlTemplate(type) { VisualTree = fill };
+            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            hover.Setters.Add(new Setter(Border.BackgroundProperty, new DynamicResourceExtension("SubtleFillColorSecondaryBrush"), "fill"));
+            var chosen = new Trigger { Property = chosenWhen, Value = true };
+            chosen.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(Look.Deep), "fill"));
+            chosen.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
+            template.Triggers.Add(hover);
+            template.Triggers.Add(chosen);
+            var style = new Style(type);
+            var segment = type == typeof(RadioButton);
+            foreach (var (p, v) in new (DependencyProperty, object?)[] { (Control.TemplateProperty, template), (Control.ForegroundProperty, new DynamicResourceExtension("TextFillColorPrimaryBrush")),
+                (FrameworkElement.FocusVisualStyleProperty, null), (FrameworkElement.CursorProperty, Cursors.Hand),
+                (Control.HorizontalContentAlignmentProperty, segment ? HorizontalAlignment.Center : HorizontalAlignment.Left),
+                (Control.PaddingProperty, segment ? new Thickness(14, 5, 14, 5) : new Thickness(12, 9, 12, 9)) })
+                style.Setters.Add(new Setter(p, v));
+            return style;
+        }
+        static (string choice, RadioButton button)[] Segments(string group, params (string choice, string label)[] items) =>
+            items.Select(t => (t.choice, new RadioButton { Content = t.label, GroupName = group, Style = Pill(typeof(RadioButton), ToggleButton.IsCheckedProperty, 6), MinWidth = 76 })).ToArray();
+        static Border Track((string choice, RadioButton button)[] segments)
+        {
+            var track = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(3), BorderThickness = new Thickness(1), Child = Row(segments.Select(t => (UIElement)t.button).ToArray()) };
+            track.SetResourceReference(Border.BackgroundProperty, "ControlFillColorDefaultBrush");
+            track.SetResourceReference(Border.BorderBrushProperty, "ControlStrokeColorDefaultBrush");
+            return track;
+        }
+        static Ui.CardControl Card(Ui.SymbolRegular symbol, string header, string? detail, UIElement? right) =>
+            new Ui.CardControl { Icon = Look.Icon(symbol, 20), Header = Header(header, detail), Content = right, Margin = new Thickness(0, 0, 0, 4), Padding = new Thickness(16, 14, 16, 14) };
+        static StackPanel Header(string header, string? detail)
+        {
+            var p = Stack(new TextBlock { Text = header, FontSize = 14, TextWrapping = TextWrapping.Wrap });
+            if (detail != null) p.Children.Add(new TextBlock { Text = detail, FontSize = 12, Opacity = 0.7, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 12, 0) });
+            return p;
+        }
+        static TextBlock Subtitle(string text) => new TextBlock { Text = text, FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 14, 0, 8) };
+        static TextBlock Note(string text) => new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, Opacity = 0.75, Margin = new Thickness(0, 2, 0, 6) };
+        static StackPanel Stack(params UIElement[] items) { var p = new StackPanel(); foreach (var i in items) p.Children.Add(i); return p; }
+        static StackPanel Row(params UIElement[] items)
+        {
+            var p = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            foreach (var i in items) { if (i is FrameworkElement f) f.VerticalAlignment = VerticalAlignment.Center; p.Children.Add(i); }
+            return p;
+        }
+        // Same as Row but wraps onto extra lines when the window is too narrow for one line.
+        static WrapPanel Wrap(params UIElement[] items)
+        {
+            var p = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 430 };
+            foreach (var i in items) { if (i is FrameworkElement f) f.VerticalAlignment = VerticalAlignment.Center; p.Children.Add(i); }
+            return p;
+        }
+        static Ui.Button Act(string text, Action click, bool primary = false) => Act(text, () => { click(); return Task.CompletedTask; }, primary);
+        static Ui.Button Act(string text, Func<Task> click, bool primary = false)
+        {
+            var b = new Ui.Button { Content = text, Appearance = primary ? Ui.ControlAppearance.Primary : Ui.ControlAppearance.Secondary, Padding = new Thickness(16, 6, 16, 6),
+                MinWidth = 72, Margin = new Thickness(0, 0, 8, 0) };
+            b.Click += async (_, __) => await click();
+            return b;
+        }
+    }
+}

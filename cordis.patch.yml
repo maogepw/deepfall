@@ -1,0 +1,55 @@
+- insert:
+    - id: flash-control
+      name: dsh-flash-control
+    # The two office rows live in DSH's web bundle, not in its base.
+    - id: office-kit
+      name: '@deepseek-ai/dsh-office-kit'
+      config:
+        outputDirectory: !!js dshHomePath('office-kit', 'outputs')
+    - id: skill-office
+      name: '@deepseek-ai/dsh-skill-office'
+      config:
+        pythonEnvironment: user
+        # DSH's office skill plus Deepfall's deliver-once habit, from this package; DSH's own copy without bin/deepfall.
+        assetRoot: !!js process.env.DEEPFALL_SKILLS || undefined
+    # Local speech: the registry stays, the cloud recognizer is disabled, and
+    # flash-control registers its own qwen3-local provider (src/local-asr.ts).
+    - id: speech-to-text
+      name: '@deepseek-ai/dsh-experimental-speech-to-text'
+      config: { defaultProvider: auto, autoOrder: [qwen3-local] }
+    - id: speech-to-text-deepseek
+      name: '@deepseek-ai/dsh-speech-to-text-deepseek'
+      disabled: true
+    # The speech registry service lives in DSH's read-aloud bundle, which this
+    # profile does not load; insert the registry alone so flash-control can
+    # register its local provider into it.
+    - id: text-to-speech
+      name: '@deepseek-ai/dsh-text-to-speech'
+      config: { defaultProvider: deepfall-local-tts }
+# Reuse the everyday DSH's saved sign-in or key; unset, this home's own file.
+- id: credentials
+  config:
+    path: !!js process.env.DEEPFALL_CREDENTIALS_PATH || undefined
+- id: session-title-llm
+  disabled: true
+# Deepfall's own settings never need DSH's live reload of hand-edited profile files, which can hold a stop during startup for 5 s.
+- id: hmr
+  disabled: true
+# Bound an idle model connection only; local actions and approvals are not timed.
+# In local mode DEEPFALL_PROXY_URL points this adapter at the Messages proxy
+# (proxy/messages-proxy.mjs), which forwards to an OpenAI-compatible backend.
+- id: llm-deepseek
+  config:
+    baseURL: !!js process.env.DEEPFALL_PROXY_URL || undefined
+    streamIdleTimeoutMs: 12000
+    modelsTimeoutMs: 1500
+    retryPolicy:
+      mode: normal
+      maxRetries: 1
+- id: llm-deepseek-account
+  config:
+    streamIdleTimeoutMs: 12000
+    modelsTimeoutMs: 1500
+    retryPolicy:
+      mode: normal
+      maxRetries: 1

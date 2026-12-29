@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd">
+<metadata>
+<id>DeepfallApp</id>
+<title>Deepfall</title>
+<description>Deepfall</description>
+<authors>Deepfall contributors</authors>
+<version>0.22.0</version>
+<channel>win</channel>
+<mainExe>Deepfall.exe</mainExe>
+<os>win</os>
+<rid>win</rid>
+<shortcutLocations>Desktop,StartMenuRoot</shortcutLocations>
+<shortcutAumid>velopack.DeepfallApp</shortcutAumid>
+</metadata>
+</package>

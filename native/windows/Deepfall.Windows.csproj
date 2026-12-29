@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The same runtime as DSH's own Windows helper (net48, SDK-style), so Deepfall adds no runtime to install. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Deepfall</AssemblyName>
+    <RootNamespace>Deepfall</RootNamespace>
+    <AssemblyTitle>Deepfall</AssemblyTitle>
+    <Product>Deepfall</Product>
+    <Version>0.22.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Deepfall.ico</ApplicationIcon>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <DebugType>embedded</DebugType>
+    <PathMap>$(MSBuildProjectDirectory)=.</PathMap>
+    <!-- The update feed comes from the build (packaging/build-windows.ps1 -FeedUrl); the source names none. -->
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="tests/**" />
+    <!-- 更新源链接先注释掉：检查更新按钮点击无反应，等配好源再放开。
+    <AssemblyMetadata Include="Feed" Value="$(DeepfallFeed)" />
+    -->
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Drawing" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="NAudio.Core" Version="2.2.1" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <!-- Windows 11's own look (Mica, cards, toggle switches, Fluent menus) and a tray icon with a WPF menu. -->
+    <PackageReference Include="WPF-UI" Version="4.3.0" />
+    <PackageReference Include="Hardcodet.NotifyIcon.Wpf" Version="2.0.1" />
+    <!-- DSH's whale (third-party/LICENSE.DSH), the same file the Mac panel ships. -->
+    <EmbeddedResource Include="../Whale.svg" LogicalName="Whale.svg" />
+  </ItemGroup>
+</Project>

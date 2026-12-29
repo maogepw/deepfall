@@ -1,0 +1,163 @@
+// Entry: Velopack's install hooks first, one instance per user session, then the floating panel with
+// its tray icon and global shortcut. Settings the panel keeps live in %LOCALAPPDATA%\Deepfall\Data.
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using Hardcodet.Wpf.TaskbarNotification;
+using Microsoft.Win32;
+using Velopack;
+using Ui = Wpf.Ui.Controls;
+
+namespace Deepfall
+{
+    static class Program
+    {
+        [STAThread]
+        static void Main()
+        {
+            ZoneMarker.Strip();
+            // Uninstall removes the install folder and this install's sign-in entry only; the data folder stays, as the Mac keeps the
+            // user's choices, and so does the runtime another copy may share (the settings say where it is).
+            VelopackApp.Build().OnBeforeUninstallFastCallback(_ => Autostart.Release()).Run();
+            using var single = new Mutex(true, @"Local\Deepfall.Panel", out var first);
+            using var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Deepfall.Show");
+            if (!first) { show.Set(); return; }
+            Directory.CreateDirectory(Paths.Data);
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            Look.Apply(app, Theme.IsDark(Prefs.Load().Theme, Look.AppsUseLightTheme()));
+            app.Startup += (_, __) => new PanelWindow(show).Boot();
+            app.Run();
+        }
+    }
+
+    // 手动拷贝或带 zone 标记的更新包落地时会带 MOTW：不剥的话资源管理器/Start-Process 弹安全警告并卡住启动。
+    // 剥安装目录里自家 exe 和它拉起的两个二进制上的 zone 标记；没有标记时 Delete 静默失败，无副作用。
+    static class ZoneMarker
+    {
+        public static void Strip()
+        {
+            string dir = Path.GetDirectoryName(Assembly.GetEntryAssembly()!.Location)!;
+            foreach (string name in new[] { "Deepfall.exe", "deepfall_webp.dll", @"runtime\animator\dsh-cua-animator.exe" })
+                try { File.Delete(Path.Combine(dir, name) + ":Zone.Identifier"); } catch { }
+        }
+    }
+
+    // Start at sign-in through the user's own Run key: no service, no scheduled task, no elevation.
+    static class Autostart
+    {
+        const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        static string Exe => Assembly.GetEntryAssembly()!.Location;
+        public static bool On { get { using var k = Registry.CurrentUser.OpenSubKey(Key); return k?.GetValue("Deepfall") is string; } }
+        // Velopack's install; a portable copy, run from wherever it was unpacked, never adds itself to sign-in.
+        public static bool Installed => Paths.Inside(Exe, Paths.InstallRoot);
+        public static void Release() { using var k = Registry.CurrentUser.CreateSubKey(Key); if (k.GetValue("Deepfall") as string == "\"" + Exe + "\"") k.DeleteValue("Deepfall", false); }
+        public static void Set(bool on)
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(Key);
+            if (on) k.SetValue("Deepfall", "\"" + Exe + "\""); else k.DeleteValue("Deepfall", false);
+        }
+    }
+
+    // One global shortcut through RegisterHotKey (default Alt+Space): only the key-down message, no polling or hook.
+    sealed class Hotkey : IDisposable
+    {
+        readonly HwndSource window = new HwndSource(new HwndSourceParameters("Deepfall hotkey") { ParentWindow = new IntPtr(-3) });
+        public event Action? Pressed;
+        public Hotkey() => window.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) => { if (msg == 0x0312 && w == (IntPtr)1) { Pressed?.Invoke(); handled = true; } return IntPtr.Zero; });
+        public bool Register(string gesture)
+        {
+            Native.UnregisterHotKey(window.Handle, 1);
+            if (!Valid(gesture) || !(new KeyGestureConverter().ConvertFromInvariantString(gesture) is KeyGesture g)) return false;
+            uint mods = Native.ModNoRepeat;
+            if (g.Modifiers.HasFlag(ModifierKeys.Alt)) mods |= Native.ModAlt;
+            if (g.Modifiers.HasFlag(ModifierKeys.Control)) mods |= Native.ModControl;
+            if (g.Modifiers.HasFlag(ModifierKeys.Shift)) mods |= Native.ModShift;
+            if (g.Modifiers.HasFlag(ModifierKeys.Windows)) mods |= Native.ModWin;
+            return Native.RegisterHotKey(window.Handle, 1, mods, (uint)KeyInterop.VirtualKeyFromKey(g.Key));
+        }
+        public static bool Valid(string gesture) { try { return new KeyGestureConverter().ConvertFromInvariantString(gesture) is KeyGesture; } catch { return false; } }
+        // The same gesture split into modifiers and key, for the low-level hook that watches press and release.
+        public static bool TryParse(string gesture, out ModifierKeys mods, out Key key)
+        {
+            mods = ModifierKeys.None; key = Key.None;
+            try { if (new KeyGestureConverter().ConvertFromInvariantString(gesture) is KeyGesture g) { mods = g.Modifiers; key = g.Key; return true; } } catch { }
+            return false;
+        }
+        public void Dispose() { Native.UnregisterHotKey(window.Handle, 1); window.Dispose(); }
+    }
+
+    // Velopack's own check, download and apply-and-restart. The feed URL is set at build time; none in the source.
+    static class Updates
+    {
+        static readonly string Feed = Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "Feed")?.Value ?? "";
+        static UpdateInfo? ready;
+        public static bool Pending => ready != null;
+        public static string Version => Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+        public static async Task<string> Check()
+        {
+            if (Feed == "") return "";
+            var manager = new UpdateManager(Feed);
+            if (!manager.IsInstalled) return "直接运行的副本不自动更新，请用安装包安装。";
+            var info = await manager.CheckForUpdatesAsync();
+            if (info == null) return "已经是最新版 " + manager.CurrentVersion + "。";
+            await manager.DownloadUpdatesAsync(info);
+            ready = info;
+            return "新版 " + info.TargetFullRelease.Version + " 下载好了，手上没事时自动重启安装。";
+        }
+        // Only when no task runs and the panel is down; Velopack ends whatever still runs from the old folder.
+        public static void Apply(Host host)
+        {
+            var target = ready!.TargetFullRelease;
+            ready = null;
+            host.Stop();
+            new UpdateManager(Feed).ApplyUpdatesAndRestart(target);
+        }
+    }
+
+    // The same short menu from the tray and from a right click on the pet, in the same Fluent style as the rest; tasks'
+    // items are grey when no task can use them. Everything else lives in the settings window.
+    static class Menus
+    {
+        public static ContextMenu Build(PanelWindow panel)
+        {
+            MenuItem Item(string text, Ui.SymbolRegular symbol, Action click)
+            {
+                var item = new MenuItem { Header = text, Icon = Look.Icon(symbol) };
+                item.Click += (_, __) => click();
+                return item;
+            }
+            var resume = Item("继续任务", Ui.SymbolRegular.Play24, panel.Continue);
+            var stop = Item("停止当前任务", Ui.SymbolRegular.RecordStop24, panel.StopTask);
+            var look = Item("", Ui.SymbolRegular.Emoji24, panel.ToggleLook);
+            var menu = new ContextMenu { FontFamily = Look.Font, MinWidth = 200 };
+            foreach (var i in new object[] { Item("显示或收起小窗", Ui.SymbolRegular.Window24, () => panel.Toggle(false)), Item(Pet.Glance, Ui.SymbolRegular.Eye24, panel.Glance),
+                new Separator(), resume, stop, new Separator(), look,
+                Item("设置…", Ui.SymbolRegular.Settings24, () => panel.OpenSettings(null)), Item("重启后台", Ui.SymbolRegular.ArrowClockwise24, panel.RestartHost), new Separator(),
+                Item("退出 Deepfall", Ui.SymbolRegular.Power24, panel.Quit) })
+                menu.Items.Add(i);
+            menu.Opened += (_, __) => { resume.IsEnabled = panel.CanContinue; stop.IsEnabled = panel.CanStop; look.Header = panel.PetOn ? "切回极简胶囊" : "开启桌宠蓝铃"; };
+            return menu;
+        }
+    }
+
+    sealed class Tray : IDisposable
+    {
+        readonly TaskbarIcon icon;
+        public Tray(PanelWindow panel)
+        {
+            var menu = Menus.Build(panel);
+            System.Drawing.Icon? image;
+            try { image = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetEntryAssembly()!.Location); } catch { image = System.Drawing.SystemIcons.Application; }
+            icon = new TaskbarIcon { Icon = image, ToolTipText = "Deepfall", ContextMenu = menu, MenuActivation = PopupActivationMode.RightClick, NoLeftClickDelay = true };
+            icon.TrayLeftMouseUp += (_, __) => panel.Toggle(false);
+        }
+        public void Dispose() => icon.Dispose();
+    }
+}

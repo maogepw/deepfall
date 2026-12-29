@@ -1,0 +1,185 @@
+# Deepfall for Windows on GitHub's hosted windows-latest: type check and offline tests of the shared src,
+# the WPF panel's offline tests, then the per-user installer with its integrity and privacy checks.
+name: windows-build
+on:
+  workflow_dispatch:
+    inputs:
+      feed-url:
+        description: Velopack update folder (https), built into the panel; empty for none
+        required: false
+        default: ''
+  push:
+    tags: ['v*']
+  push:
+    paths: [native/windows/**, src/**, packaging/build-windows.ps1, packaging/runtime/**, package.json, package-lock.json, cua.patch.yml, cordis.patch.yml, .github/workflows/windows-build.yml]
+  pull_request:
+    paths: [native/windows/**, src/**, packaging/build-windows.ps1, packaging/runtime/**, package.json, package-lock.json, cua.patch.yml, cordis.patch.yml, .github/workflows/windows-build.yml]
+permissions:
+  contents: read
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  src:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ matrix.node }}', cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit --strict --skipLibCheck --module nodenext --moduleResolution nodenext --target esnext --allowImportingTsExtensions --types node (Get-ChildItem src/*.ts).FullName
+        shell: pwsh
+      - run: node --test --test-force-exit native/windows/tests/src.test.mjs
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    needs: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26, cache: npm }
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - run: npm ci --no-audit --no-fund
+      - name: Installer
+        shell: pwsh
+        env: { FEED_URL: '${{ inputs.feed-url }}' }
+        run: pwsh packaging/build-windows.ps1 -Out dist/windows -FeedUrl "$env:FEED_URL"
+      # After the installer, so the pet's tests also decode the 21 WebP it ships with the libwebp it links.
+      - name: Panel offline tests (net48 and net10.0)
+        run: dotnet test native/windows/tests/Deepfall.Windows.Tests.csproj -c Release
+      - name: Offline plugin upgrade over a replaced install, and merged config on Windows
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $stage = (Resolve-Path dist/windows/stage).Path
+          # The engine the build fetched with the panel's own first-start code (Runtime.Ensure), outside the package.
+          $node = (Resolve-Path dist/windows/runtime/node-*/node.exe).Path
+          $dsh = (Resolve-Path dist/windows/runtime/dsh-*).Path
+          # The panel's own environment (Host.Run): its home, pnpm store and cache inside one data folder.
+          $data = Join-Path $env:RUNNER_TEMP 'df-data'
+          $env:DSH_HOME = "$data\home"; $env:DSH_AGENTS_HOME = "$data\home\agents"; $env:PNPM_HOME = "$data\pnpm"; $env:pnpm_config_cache_dir = "$data\pnpm\cache"
+          $env:PATH = "$(Split-Path $node);$dsh\node_modules\.bin;$env:PATH"
+          $bin = "$dsh\node_modules\@deepseek-ai\dsh\lib\bin.js"
+          $tgz = (Get-ChildItem "$stage\plugin\dsh-flash-control-*.tgz").FullName
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $prof = "$env:DSH_HOME\profiles\deepfall"
+          # The previous release, installed from its own current\plugin, with the user's data beside it.
+          $old = Join-Path $env:RUNNER_TEMP 'df-old'
+          New-Item -ItemType Directory -Force "$old\unpacked", "$old\current\plugin", "$env:DSH_HOME\storage" | Out-Null
+          $tar = "$env:SystemRoot\System32\tar.exe"
+          & $tar -xzf $tgz -C "$old\unpacked"
+          $manifest = "$old\unpacked\package\package.json"
+          (Get-Content $manifest -Raw) -replace '(?m)^  "version": "[^"]+"', '  "version": "0.18.1"' | Set-Content -NoNewline $manifest
+          & $tar -czf "$old\current\plugin\dsh-flash-control-0.18.1.tgz" -C "$old\unpacked" package
+          & $node $bin plugin --profile deepfall add "$old\current\plugin\dsh-flash-control-0.18.1.tgz" --config.update-notifier=false
+          'keep' | Set-Content "$env:DSH_HOME\storage\deepfall_blocklist.json"
+          if (-not (Select-String "$prof\package.json" -Pattern 'dsh-flash-control-0.18.1.tgz' -SimpleMatch)) { throw 'old package not recorded' }
+          # Velopack replaces current: the old package is gone while package.json and the lockfile still name it.
+          Remove-Item -Recurse -Force "$old\current"
+          # Control, on a copy of the profile's files: adding the new package straight over that record.
+          $control = Join-Path $env:RUNNER_TEMP 'df-control'
+          New-Item -ItemType Directory -Force "$control\profiles\deepfall" | Out-Null
+          Get-ChildItem $prof -File | Copy-Item -Destination "$control\profiles\deepfall"
+          $env:DSH_HOME = $control
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $node $bin plugin --profile deepfall add $tgz --config.update-notifier=false *> control.txt
+          "control without clearing: exit $LASTEXITCODE, ENOENT lines $(@(Select-String control.txt -Pattern 'ENOENT' -SimpleMatch).Count)"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:DSH_HOME = "$data\home"
+          # The panel's own clearing (Modules.Prepare in the shipped Deepfall.exe), then DSH's install of this release.
+          $prepare = { param($exe, $dir, $store, $version) [void][Reflection.Assembly]::LoadFrom($exe); [Deepfall.Modules]::Prepare($dir, $store, $version) }
+          $cleared = powershell -NoProfile -Command $prepare -args "$stage\Deepfall.exe", $prof, $env:PNPM_HOME, $version
+          if ("$cleared" -ne 'True') { throw "Prepare: $cleared" }
+          if ((Test-Path "$prof\node_modules") -or (Test-Path "$prof\pnpm-lock.yaml")) { throw 'node_modules or lockfile left' }
+          # DSH's own bundle selection (dsh.profile.bundles) keeps naming the plugin; only the dependency goes.
+          if ((Get-Content "$prof\package.json" -Raw | ConvertFrom-Json).dependencies.'dsh-flash-control') { throw 'old dependency left' }
+          & $node $bin plugin --profile deepfall add $tgz --config.update-notifier=false
+          $installed = (Get-Content "$prof\node_modules\dsh-flash-control\package.json" -Raw | ConvertFrom-Json).version
+          if ($installed -ne $version) { throw "installed $installed, expected $version" }
+          if ("$(Get-Content "$env:DSH_HOME\storage\deepfall_blocklist.json")" -ne 'keep') { throw 'user data touched' }
+          $again = powershell -NoProfile -Command $prepare -args "$stage\Deepfall.exe", $prof, $env:PNPM_HOME, $version
+          if ("$again" -ne 'False') { throw "second launch reinstalls: $again" }
+          "upgrade 0.18.1 -> $version over a replaced install: ok"
+          & $node $bin --profile deepfall --dump-config > dump-config.txt 2> dump-config.err
+          if ($LASTEXITCODE) { Get-Content dump-config.err; throw "dump-config exit $LASTEXITCODE" }
+          $warn = Select-String -Path dump-config.err -Pattern 'warn' -SimpleMatch
+          if ($warn) { $warn; throw 'dump-config warnings' }
+          if (-not (Select-String -Path dump-config.txt -Pattern 'cua-windows' -SimpleMatch)) { throw 'cua-windows row missing' }
+          if (-not (Select-String -Path dump-config.txt -Pattern 'quietForMs: 300' -SimpleMatch)) { throw 'activate quietForMs 300 missing' }
+      - name: Privacy scan (sources and package)
+        shell: pwsh
+        run: |
+          $patterns = '-----BEGIN [A-Z ]*PRIVATE KEY-----', 'sk-[A-Za-z0-9]{32,}', '/Users/[a-z]', '[A-Za-z]:\\Users\\(?!runneradmin)[A-Za-z]'
+          $files = @(git ls-files | Where-Object { $_ -notmatch '\.(png|gif|icns|ico|webp|dll|exe|bin|dat|pt|wav|zip|nupkg|pdb) }) + @(Get-ChildItem dist/windows/stage/plugin, dist/windows/stage/*.config -Recurse -File | ForEach-Object FullName)
+          $hits = $files | ForEach-Object { Select-String -Path $_ -Pattern $patterns -AllMatches } | Where-Object { $_.Path -notmatch 'LICENSE' }
+          if ($hits) { $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" }; throw "privacy scan: $($hits.Count) hit(s)" }
+          'privacy scan: 0 hits'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deepfall-windows
+          path: |
+            dist/windows/release
+            dump-config.txt
+          if-no-files-found: error
+
+  # On a v* tag the same installer becomes the GitHub Release's assets.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    needs: windows
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deepfall-windows
+          path: dist/windows
+      - name: Attach installer to the release
+        shell: pwsh
+        run: |
+          $tag = "$env:GITHUB_REF_NAME"
+          $assets = Get-ChildItem dist/windows/release -File
+          if (-not $assets) { throw 'no installer produced' }
+          foreach ($a in $assets) { Get-FileHash $a.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($a.Name)" } } | Set-Content dist/windows/release/SHA256SUMS
+          gh release create $tag dist/windows/release/* --title "Deepfall $tag" --notes "Installer and checksums built by windows-build."
+ }) + @(Get-ChildItem dist/windows/stage/plugin, dist/windows/stage/*.config -Recurse -File | ForEach-Object FullName)
+          $hits = $files | ForEach-Object { Select-String -Path $_ -Pattern $patterns -AllMatches } | Where-Object { $_.Path -notmatch 'LICENSE' }
+          if ($hits) { $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" }; throw "privacy scan: $($hits.Count) hit(s)" }
+          'privacy scan: 0 hits'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deepfall-windows
+          path: |
+            dist/windows/release
+            dump-config.txt
+          if-no-files-found: error
+
+  # On a v* tag the same installer becomes the GitHub Release's assets.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    needs: windows
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deepfall-windows
+          path: dist/windows
+      - name: Attach installer to the release
+        shell: pwsh
+        run: |
+          $tag = "$env:GITHUB_REF_NAME"
+          $assets = Get-ChildItem dist/windows/release -File
+          if (-not $assets) { throw 'no installer produced' }
+          foreach ($a in $assets) { Get-FileHash $a.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($a.Name)" } } | Set-Content dist/windows/release/SHA256SUMS
+          gh release create $tag dist/windows/release/* --title "Deepfall $tag" --notes "Installer and checksums built by windows-build."
