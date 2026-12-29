@@ -59,8 +59,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $stage = (Resolve-Path dist/windows/stage).Path
           # The engine the build fetched with the panel's own first-start code (Runtime.Ensure), outside the package.
-          $node = (Resolve-Path dist/windows/runtime/node-*/node.exe).Path
-          $dsh = (Resolve-Path dist/windows/runtime/dsh-*).Path
+          $node = (Get-Command node).Source
+          $dsh = (Resolve-Path dist/windows/runtime).Path
           # The panel's own environment (Host.Run): its home, pnpm store and cache inside one data folder.
           $data = Join-Path $env:RUNNER_TEMP 'df-data'
           $env:DSH_HOME = "$data\home"; $env:DSH_AGENTS_HOME = "$data\home\agents"; $env:PNPM_HOME = "$data\pnpm"; $env:pnpm_config_cache_dir = "$data\pnpm\cache"
