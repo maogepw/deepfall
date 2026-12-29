@@ -145,14 +145,16 @@ jobs:
       - name: Attach installer to the release
         shell: pwsh
         run: |
+          # download-artifact flattens multi-path uploads: the release files may sit at the artifact root.
+          $rel = if (Test-Path dist/windows/release) { 'dist/windows/release' } else { 'dist/windows' }
           $tag = "$env:GITHUB_REF_NAME"
           if ($tag -notmatch '^v') {
             # Branch dispatch: the tag comes from the nupkg the windows job just built.
-            $nupkg = Get-ChildItem dist/windows/release -Filter '*.nupkg' | Select-Object -First 1
+            $nupkg = Get-ChildItem $rel -Filter '*.nupkg' | Select-Object -First 1
             if (-not $nupkg -or $nupkg.Name -notmatch '(\d+\.\d+\.\d+)') { throw 'cannot derive tag from nupkg' }
             $tag = 'v' + $Matches[1]
           }
-          $assets = Get-ChildItem dist/windows/release -File
+          $assets = Get-ChildItem $rel -File
           if (-not $assets) { throw 'no installer produced' }
-          ($assets | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" }) | Set-Content dist/windows/release/SHA256SUMS
-          gh release create $tag dist/windows/release/* --title "Deepfall $tag" --notes "Installer and checksums built by windows-build."
+          ($assets | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" }) | Set-Content "$rel/SHA256SUMS"
+          gh release create $tag $rel/* --title "Deepfall $tag" --notes "Installer and checksums built by windows-build."
