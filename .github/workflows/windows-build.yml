@@ -10,7 +10,6 @@ on:
         default: ''
   push:
     tags: ['v*']
-  push:
     paths: [native/windows/**, src/**, packaging/build-windows.ps1, packaging/runtime/**, package.json, package-lock.json, cua.patch.yml, cordis.patch.yml, .github/workflows/windows-build.yml]
   pull_request:
     paths: [native/windows/**, src/**, packaging/build-windows.ps1, packaging/runtime/**, package.json, package-lock.json, cua.patch.yml, cordis.patch.yml, .github/workflows/windows-build.yml]
@@ -117,40 +116,7 @@ jobs:
         shell: pwsh
         run: |
           $patterns = '-----BEGIN [A-Z ]*PRIVATE KEY-----', 'sk-[A-Za-z0-9]{32,}', '/Users/[a-z]', '[A-Za-z]:\\Users\\(?!runneradmin)[A-Za-z]'
-          $files = @(git ls-files | Where-Object { $_ -notmatch '\.(png|gif|icns|ico|webp|dll|exe|bin|dat|pt|wav|zip|nupkg|pdb) }) + @(Get-ChildItem dist/windows/stage/plugin, dist/windows/stage/*.config -Recurse -File | ForEach-Object FullName)
-          $hits = $files | ForEach-Object { Select-String -Path $_ -Pattern $patterns -AllMatches } | Where-Object { $_.Path -notmatch 'LICENSE' }
-          if ($hits) { $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" }; throw "privacy scan: $($hits.Count) hit(s)" }
-          'privacy scan: 0 hits'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: deepfall-windows
-          path: |
-            dist/windows/release
-            dump-config.txt
-          if-no-files-found: error
-
-  # On a v* tag the same installer becomes the GitHub Release's assets.
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: windows-latest
-    timeout-minutes: 45
-    needs: windows
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: deepfall-windows
-          path: dist/windows
-      - name: Attach installer to the release
-        shell: pwsh
-        run: |
-          $tag = "$env:GITHUB_REF_NAME"
-          $assets = Get-ChildItem dist/windows/release -File
-          if (-not $assets) { throw 'no installer produced' }
-          foreach ($a in $assets) { Get-FileHash $a.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($a.Name)" } } | Set-Content dist/windows/release/SHA256SUMS
-          gh release create $tag dist/windows/release/* --title "Deepfall $tag" --notes "Installer and checksums built by windows-build."
- }) + @(Get-ChildItem dist/windows/stage/plugin, dist/windows/stage/*.config -Recurse -File | ForEach-Object FullName)
+          $files = @(git ls-files | Where-Object { $_ -notmatch '\.(png|gif|icns|ico|webp|dll|exe|bin|dat|pt|wav|zip|nupkg|pdb)$' }) + @(Get-ChildItem dist/windows/stage/plugin, dist/windows/stage/*.config -Recurse -File | ForEach-Object FullName)
           $hits = $files | ForEach-Object { Select-String -Path $_ -Pattern $patterns -AllMatches } | Where-Object { $_.Path -notmatch 'LICENSE' }
           if ($hits) { $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" }; throw "privacy scan: $($hits.Count) hit(s)" }
           'privacy scan: 0 hits'
