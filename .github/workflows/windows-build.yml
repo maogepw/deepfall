@@ -145,13 +145,14 @@ jobs:
       - name: Attach installer to the release
         shell: pwsh
         run: |
-          # download-artifact flattens multi-path uploads: the release files may sit at the artifact root.
-          $rel = if (Test-Path dist/windows/release) { 'dist/windows/release' } else { 'dist/windows' }
+          # download-artifact may nest the upload's paths; find the nupkg wherever it landed.
+          $nupkg = Get-ChildItem dist/windows -Recurse -Filter '*.nupkg' | Select-Object -First 1
+          if (-not $nupkg) { throw 'no nupkg in the downloaded artifact' }
+          $rel = Split-Path $nupkg.FullName -Parent
           $tag = "$env:GITHUB_REF_NAME"
           if ($tag -notmatch '^v') {
             # Branch dispatch: the tag comes from the nupkg the windows job just built.
-            $nupkg = Get-ChildItem $rel -Filter '*.nupkg' | Select-Object -First 1
-            if (-not $nupkg -or $nupkg.Name -notmatch '(\d+\.\d+\.\d+)') { throw 'cannot derive tag from nupkg' }
+            if ($nupkg.Name -notmatch '(\d+\.\d+\.\d+)') { throw 'cannot derive tag from nupkg name' }
             $tag = 'v' + $Matches[1]
           }
           $assets = Get-ChildItem $rel -File
